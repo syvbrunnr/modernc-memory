@@ -61,6 +61,7 @@ import (
 )
 
 const (
+	cachedPages    = 16
 	headerSize     = unsafe.Sizeof(page{})
 	mallocAllign   = 2 * unsafe.Sizeof(uintptr(0))
 	maxSlotSize    = 1 << maxSlotSizeLog
@@ -90,6 +91,8 @@ type page struct {
 	used int
 }
 
+type pageCache []uintptr // *page, aligned, size pageSize
+
 // Allocator allocates and frees memory. Its zero value is ready for use.  The
 // exported counters are updated only when build tag memory.counters is
 // present.
@@ -101,6 +104,7 @@ type Allocator struct {
 	Mmaps  int                  // Asked from OS.
 	pages  [64]uintptr          // *page
 	regs   map[uintptr]struct{} // map[*page]struct{}
+	cache  pageCache
 }
 
 func (a *Allocator) mmap(size int) (uintptr /* *page */, error) {
@@ -132,14 +136,32 @@ func (a *Allocator) newPage(size int) (uintptr /* *page */, error) {
 	return p, nil
 }
 
-func (a *Allocator) newSharedPage(log uint) (uintptr /* *page */, error) {
+func (a *Allocator) newSharedPage(log uint) (p uintptr /* *page */, err error) {
+	if len(a.cache) == 0 {
+		p, err := a.mmap(cachedPages * pageSize)
+		if err != nil {
+			return 0, err
+		}
+
+		for i := 0; i < cachedPages; i++ {
+			a.cache = append(a.cache, p)
+			p += pageSize
+		}
+	}
 	if a.cap[log] == 0 {
 		a.cap[log] = int(pageAvail) / (1 << log)
 	}
-	size := int(headerSize) + a.cap[log]<<log
-	p, err := a.mmap(size)
-	if err != nil {
-		return 0, err
+	switch n := len(a.cache); {
+	case n > 0:
+		p = a.cache[n-1]
+		a.cache = a.cache[:n-1]
+		(*page)(unsafe.Pointer(p)).size = pageSize
+		a.regs[p] = struct{}{}
+	default:
+		size := int(headerSize) + a.cap[log]<<log
+		if p, err = a.mmap(size); err != nil {
+			return 0, err
+		}
 	}
 
 	a.pages[log] = p
@@ -152,7 +174,13 @@ func (a *Allocator) unmap(p uintptr /* *page */) error {
 	if counters {
 		a.Mmaps--
 	}
-	return unmap(p, (*page)(unsafe.Pointer(p)).size)
+	switch size := (*page)(unsafe.Pointer(p)).size; {
+	// case size == pageSize && len(a.cache) < cachedPages:
+	// 	a.cache = append(a.cache, p)
+	// 	return nil
+	default:
+		return unmap(p, size)
+	}
 }
 
 // UintptrCalloc is like Calloc except it returns an uintptr.
@@ -359,6 +387,11 @@ func (a *Allocator) Calloc(size int) (r []byte, err error) {
 // It's not necessary to Close the Allocator when exiting a process.
 func (a *Allocator) Close() (err error) {
 	for p := range a.regs {
+		if e := a.unmap(p); e != nil && err == nil {
+			err = e
+		}
+	}
+	for _, p := range a.cache {
 		if e := a.unmap(p); e != nil && err == nil {
 			err = e
 		}

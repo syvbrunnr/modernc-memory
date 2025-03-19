@@ -34,6 +34,7 @@ edit:
 
 editor:
 	gofmt -l -s -w *.go
+	go build -v
 
 build_all_targets:
 	GOOS=darwin GOARCH=amd64 go build
