@@ -138,7 +138,7 @@ func (a *Allocator) newPage(size int) (uintptr /* *page */, error) {
 
 func (a *Allocator) newSharedPage(log uint) (p uintptr /* *page */, err error) {
 	if len(a.cache) == 0 {
-		p, err := a.mmap(cachedPages * pageSize)
+		p, _, err := mmap(cachedPages * pageSize)
 		if err != nil {
 			return 0, err
 		}
@@ -155,6 +155,9 @@ func (a *Allocator) newSharedPage(log uint) (p uintptr /* *page */, err error) {
 	case n > 0:
 		p = a.cache[n-1]
 		a.cache = a.cache[:n-1]
+		if a.regs == nil {
+			a.regs = map[uintptr]struct{}{}
+		}
 		(*page)(unsafe.Pointer(p)).size = pageSize
 		a.regs[p] = struct{}{}
 	default:
@@ -175,9 +178,9 @@ func (a *Allocator) unmap(p uintptr /* *page */) error {
 		a.Mmaps--
 	}
 	switch size := (*page)(unsafe.Pointer(p)).size; {
-	// case size == pageSize && len(a.cache) < cachedPages:
-	// 	a.cache = append(a.cache, p)
-	// 	return nil
+	case size == pageSize && len(a.cache) < cachedPages:
+		a.cache = append(a.cache, p)
+		return nil
 	default:
 		return unmap(p, size)
 	}
