@@ -19,7 +19,10 @@ const (
 	_PAGE_NOACCESS  = 0x0001
 )
 
-const pageSizeLog = 16
+const (
+	cachedPages = 64
+	pageSizeLog = 16
+)
 
 var (
 	modkernel32      = syscall.NewLazySystemDLL("kernel32.dll")

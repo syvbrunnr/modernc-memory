@@ -14,7 +14,10 @@ import (
 	"unsafe"
 )
 
-const pageSizeLog = 20
+const (
+	cachedPages = 16
+	pageSizeLog = 20
+)
 
 var (
 	osPageMask = osPageSize - 1

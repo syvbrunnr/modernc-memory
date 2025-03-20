@@ -12,12 +12,6 @@
 //
 // 2017-10-03 Added alternative, unsafe.Pointer-based API.
 //
-// Package memory implements a memory allocator.
-//
-// # Changelog
-//
-// 2017-10-03 Added alternative, unsafe.Pointer-based API.
-//
 // # Benchmarks
 //
 //	jnml@3900x:~/src/modernc.org/memory$ date ; go version ; go test -run @ -bench . -benchmem |& tee log
@@ -61,7 +55,6 @@ import (
 )
 
 const (
-	cachedPages    = 16
 	headerSize     = unsafe.Sizeof(page{})
 	mallocAllign   = 2 * unsafe.Sizeof(uintptr(0))
 	maxSlotSize    = 1 << maxSlotSizeLog
@@ -91,31 +84,57 @@ type page struct {
 	used int
 }
 
-type pageCache []uintptr // *page, aligned, size pageSize
-
 // Allocator allocates and frees memory. Its zero value is ready for use.  The
 // exported counters are updated only when build tag memory.counters is
 // present.
 type Allocator struct {
-	Allocs int // # of allocs.
-	Bytes  int // Asked from OS.
-	cap    [64]int
-	lists  [64]uintptr          // *node
-	Mmaps  int                  // Asked from OS.
-	pages  [64]uintptr          // *page
-	regs   map[uintptr]struct{} // map[*page]struct{}
-	cache  pageCache
+	Allocs    int // # of allocs.
+	Bytes     int // Asked from OS.
+	cap       [64]int
+	lists     [64]uintptr          // *node
+	Mmaps     int                  // Asked from OS.
+	pageCache []uintptr            // *page, aligned, size == pageSize
+	pages     [64]uintptr          // *page
+	regs      map[uintptr]struct{} // map[*page]struct{}
 }
 
-func (a *Allocator) mmap(size int) (uintptr /* *page */, error) {
-	p, size, err := mmap(size)
-	if err != nil {
-		return 0, err
-	}
+func (a *Allocator) mmap(size int) (p uintptr /* *page */, err error) {
+	switch size = roundup(size, pageSize); {
+	case size == pageSize:
+		switch n := len(a.pageCache); {
+		case n == 0:
+			var size2 int
+			if p, size2, err = mmap(cachedPages * size); err != nil {
+				return 0, err
+			}
 
-	if counters {
-		a.Mmaps++
-		a.Bytes += size
+			if size2 != cachedPages*size { //TODO-DEV
+				panic("internal error")
+			}
+
+			for i := 0; i < cachedPages; i++ {
+				a.pageCache = append(a.pageCache, p)
+				p += uintptr(size)
+			}
+			n = cachedPages
+			fallthrough
+		default:
+			p = a.pageCache[n-1]
+			a.pageCache = a.pageCache[:n-1]
+			if counters {
+				a.Mmaps++
+				a.Bytes += size
+			}
+		}
+	default:
+		if p, size, err = mmap(size); err != nil {
+			return 0, err
+		}
+
+		if counters {
+			a.Mmaps++
+			a.Bytes += size
+		}
 	}
 	if a.regs == nil {
 		a.regs = map[uintptr]struct{}{}
@@ -136,35 +155,14 @@ func (a *Allocator) newPage(size int) (uintptr /* *page */, error) {
 	return p, nil
 }
 
-func (a *Allocator) newSharedPage(log uint) (p uintptr /* *page */, err error) {
-	if len(a.cache) == 0 {
-		p, _, err := mmap(cachedPages * pageSize)
-		if err != nil {
-			return 0, err
-		}
-
-		for i := 0; i < cachedPages; i++ {
-			a.cache = append(a.cache, p)
-			p += pageSize
-		}
-	}
+func (a *Allocator) newSharedPage(log uint) (uintptr /* *page */, error) {
 	if a.cap[log] == 0 {
 		a.cap[log] = int(pageAvail) / (1 << log)
 	}
-	switch n := len(a.cache); {
-	case n > 0:
-		p = a.cache[n-1]
-		a.cache = a.cache[:n-1]
-		if a.regs == nil {
-			a.regs = map[uintptr]struct{}{}
-		}
-		(*page)(unsafe.Pointer(p)).size = pageSize
-		a.regs[p] = struct{}{}
-	default:
-		size := int(headerSize) + a.cap[log]<<log
-		if p, err = a.mmap(size); err != nil {
-			return 0, err
-		}
+	size := int(headerSize) + a.cap[log]<<log
+	p, err := a.mmap(size)
+	if err != nil {
+		return 0, err
 	}
 
 	a.pages[log] = p
@@ -177,9 +175,9 @@ func (a *Allocator) unmap(p uintptr /* *page */) error {
 	if counters {
 		a.Mmaps--
 	}
-	switch size := (*page)(unsafe.Pointer(p)).size; {
-	case size == pageSize && len(a.cache) < cachedPages:
-		a.cache = append(a.cache, p)
+	switch size, n := (*page)(unsafe.Pointer(p)).size, len(a.pageCache); {
+	case size == pageSizeLog && n < cachedPages:
+		a.pageCache = append(a.pageCache, p)
 		return nil
 	default:
 		return unmap(p, size)
@@ -394,7 +392,7 @@ func (a *Allocator) Close() (err error) {
 			err = e
 		}
 	}
-	for _, p := range a.cache {
+	for _, p := range a.pageCache {
 		if e := a.unmap(p); e != nil && err == nil {
 			err = e
 		}
