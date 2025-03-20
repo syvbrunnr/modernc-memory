@@ -103,13 +103,8 @@ func (a *Allocator) mmap(size int) (p uintptr /* *page */, err error) {
 	case size == pageSize:
 		switch n := len(a.pageCache); {
 		case n == 0:
-			var size2 int
-			if p, size2, err = mmap(cachedPages * size); err != nil {
+			if p, _, err = mmap(cachedPages * size); err != nil {
 				return 0, err
-			}
-
-			if size2 != cachedPages*size { //TODO-DEV
-				panic("internal error")
 			}
 
 			for i := 0; i < cachedPages; i++ {
